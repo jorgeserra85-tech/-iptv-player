@@ -168,6 +168,14 @@
       <div class="msg" id="limMsg"></div>
     </div>
 
+    <div class="card" id="actCard">
+      <div class="top"><div>
+        <div class="prov-name">🔑 Ativações (app por código)</div>
+        <div class="prov-url">Cria um código, mete a(s) linha(s) (servidor + utilizador + palavra-passe) e o limite de aparelhos. Dás o código ao cliente; ele escreve-o na app nova e entra sozinho. (Precisa do SQL 14.)</div>
+      </div><button class="ghost" id="actNew" style="padding:8px 12px;font-size:13px;white-space:nowrap">+ Criar código</button></div>
+      <div id="actList" style="margin-top:10px"></div>
+    </div>
+
     <!-- Canais de um grupo -->
     <div id="chView" class="hidden">
       <div class="card">
@@ -296,7 +304,7 @@ async function refreshView() {
   $("loginView").classList.toggle("hidden", !!session);
   $("appView").classList.toggle("hidden", !session);
   $("who").textContent = session ? "Sessão: " + session.user.email : "Gestão de servidores da app";
-  if (session) { loadList(); loadRecovery(); loadLimit(); loadDevices(); loadStats(); loadAnn(); }
+  if (session) { loadList(); loadRecovery(); loadLimit(); loadDevices(); loadStats(); loadActivations(); loadAnn(); }
 }
 
 $("loginBtn").onclick = async () => {
@@ -643,6 +651,81 @@ async function loadStats() {
     </div>`).join("");
 }
 $("statsRefresh").onclick = loadStats;
+/* ===== Ativações (app por código) ===== */
+let ACT_PROVS = [];
+function randCode(n = 6) { const A = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; let s = ""; for (let i = 0; i < n; i++) s += A[Math.floor(Math.random() * A.length)]; return s; }
+async function loadActivations() {
+  const el = $("actList");
+  const [{ data: acts, error: e1 }, { data: lines }, { data: devs }, { data: provs }] = await Promise.all([
+    db.from("activations").select("code,label,max_devices,blocked,created_at").order("created_at", { ascending: false }),
+    db.from("activation_lines").select("id,code,provider_id,name,username,password,position").order("position").order("id"),
+    db.from("activation_devices").select("code"),
+    db.from("providers").select("id,name").order("position").order("name"),
+  ]);
+  if (e1) { el.innerHTML = `<div class="empty">Falta correr o SQL 14 das ativações.</div>`; return; }
+  ACT_PROVS = provs || [];
+  const byCode = {}; (lines || []).forEach(l => { (byCode[l.code] = byCode[l.code] || []).push(l); });
+  const dc = {}; (devs || []).forEach(d => { dc[d.code] = (dc[d.code] || 0) + 1; });
+  if (!acts || !acts.length) { el.innerHTML = `<div class="empty">Sem códigos. Carrega em "+ Criar código".</div>`; return; }
+  el.innerHTML = acts.map(a => actCard(a, byCode[a.code] || [], dc[a.code] || 0)).join("");
+  wireActivations();
+}
+function provOptions() { return ACT_PROVS.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join(""); }
+function actCard(a, lines, dc) {
+  const prov = id => (ACT_PROVS.find(p => p.id == id) || {}).name || "servidor?";
+  return `<div class="dev" style="display:block">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <span style="font-size:20px;font-weight:800;letter-spacing:.12em;color:#3DDC97">${esc(a.code)}</span>
+      <input data-lbl="${esc(a.code)}" value="${esc(a.label || "")}" placeholder="Nome do cliente" style="flex:1;min-width:120px;padding:6px 8px;font-size:13px">
+      <label style="font-size:12px;color:var(--muted)">Aparelhos: <input data-max="${esc(a.code)}" type="number" min="1" max="99" value="${a.max_devices}" style="width:56px;padding:6px;font-size:13px"></label>
+      <span class="meta">${dc} em uso</span>
+      <button class="ghost" data-blk="${esc(a.code)}" style="padding:6px 10px;font-size:12px">${a.blocked ? "🔓 Desbloquear" : "⛔ Bloquear"}</button>
+      <button class="ghost" data-delc="${esc(a.code)}" style="padding:6px 10px;font-size:12px">🗑</button>
+    </div>
+    ${a.blocked ? `<div class="meta" style="color:#FFB4B4">Bloqueado</div>` : ""}
+    <div style="margin-top:8px">
+      ${lines.map(l => `<div style="display:flex;align-items:center;gap:8px;margin:4px 0">
+         <span class="meta" style="flex:1">▸ <b>${esc(l.name || prov(l.provider_id))}</b> — ${esc(l.username)}</span>
+         <button class="ghost" data-dell="${l.id}" style="padding:4px 8px;font-size:12px">remover</button></div>`).join("")}
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;align-items:center">
+      <select data-np="${esc(a.code)}" style="padding:6px;font-size:13px">${provOptions()}</select>
+      <input data-nu="${esc(a.code)}" placeholder="Utilizador" style="padding:6px 8px;font-size:13px">
+      <input data-npw="${esc(a.code)}" placeholder="Palavra-passe" style="padding:6px 8px;font-size:13px">
+      <input data-nn="${esc(a.code)}" placeholder="Nome (opcional)" style="padding:6px 8px;font-size:13px;width:120px">
+      <button class="ghost" data-addl="${esc(a.code)}" style="padding:6px 10px;font-size:12px">+ Linha</button>
+    </div>
+  </div>`;
+}
+function wireActivations() {
+  const L = $("actList");
+  L.querySelectorAll("[data-lbl]").forEach(i => i.onchange = () => actUpd(i.dataset.lbl, { label: i.value.trim() || null }));
+  L.querySelectorAll("[data-max]").forEach(i => i.onchange = () => actUpd(i.dataset.max, { max_devices: Math.max(1, parseInt(i.value) || 1) }));
+  L.querySelectorAll("[data-blk]").forEach(b => b.onclick = () => { const cur = b.textContent.includes("Desbloquear"); actUpd(b.dataset.blk, { blocked: !cur }); });
+  L.querySelectorAll("[data-delc]").forEach(b => b.onclick = async () => { if (!confirm("Apagar o código " + b.dataset.delc + "? Os aparelhos deixam de entrar.")) return; await db.from("activations").delete().eq("code", b.dataset.delc); loadActivations(); });
+  L.querySelectorAll("[data-dell]").forEach(b => b.onclick = async () => { await db.from("activation_lines").delete().eq("id", b.dataset.dell); loadActivations(); });
+  L.querySelectorAll("[data-addl]").forEach(b => b.onclick = async () => {
+    const code = b.dataset.addl;
+    const pid = L.querySelector(`[data-np="${code}"]`).value;
+    const u = L.querySelector(`[data-nu="${code}"]`).value.trim();
+    const pw = L.querySelector(`[data-npw="${code}"]`).value.trim();
+    const nn = L.querySelector(`[data-nn="${code}"]`).value.trim();
+    if (!pid || !u || !pw) return alert("Escolhe servidor e mete utilizador e palavra-passe.");
+    const { error } = await db.from("activation_lines").insert({ code, provider_id: +pid, username: u, password: pw, name: nn || null });
+    if (error) return alert("Erro: " + error.message);
+    loadActivations();
+  });
+}
+async function actUpd(code, patch) { const { error } = await db.from("activations").update(patch).eq("code", code); if (error) alert("Erro: " + error.message); loadActivations(); }
+$("actNew").onclick = async () => {
+  for (let i = 0; i < 5; i++) {
+    const code = randCode(6);
+    const { error } = await db.from("activations").insert({ code, max_devices: 1 });
+    if (!error) { loadActivations(); return; }
+    if (!(error.message || "").includes("duplicate")) { alert("Erro: " + error.message + ((error.message || "").includes("activations") ? " (falta correr o SQL 14)" : "")); return; }
+  }
+  alert("Tenta outra vez.");
+};
 async function loadLimit() {
   const { data, error } = await db.from("admin_settings").select("max_devices").eq("id", 1).maybeSingle();
   if (!error && data && data.max_devices != null) $("limMax").value = data.max_devices;
