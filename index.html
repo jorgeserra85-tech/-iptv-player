@@ -679,6 +679,7 @@ function actCard(a, lines, dc) {
       <input data-lbl="${esc(a.code)}" value="${esc(a.label || "")}" placeholder="Nome do cliente" style="flex:1;min-width:120px;padding:6px 8px;font-size:13px">
       <label style="font-size:12px;color:var(--muted)">Aparelhos: <input data-max="${esc(a.code)}" type="number" min="1" max="99" value="${a.max_devices}" style="width:56px;padding:6px;font-size:13px"></label>
       <span class="meta">${dc} em uso</span>
+      <button class="ghost" data-merge="${esc(a.code)}" style="padding:6px 10px;font-size:12px">🔗 Unir</button>
       <button class="ghost" data-blk="${esc(a.code)}" style="padding:6px 10px;font-size:12px">${a.blocked ? "🔓 Desbloquear" : "⛔ Bloquear"}</button>
       <button class="ghost" data-delc="${esc(a.code)}" style="padding:6px 10px;font-size:12px">🗑</button>
     </div>
@@ -702,6 +703,19 @@ function wireActivations() {
   L.querySelectorAll("[data-lbl]").forEach(i => i.onchange = () => actUpd(i.dataset.lbl, { label: i.value.trim() || null }));
   L.querySelectorAll("[data-max]").forEach(i => i.onchange = () => actUpd(i.dataset.max, { max_devices: Math.max(1, parseInt(i.value) || 1) }));
   L.querySelectorAll("[data-blk]").forEach(b => b.onclick = () => { const cur = b.textContent.includes("Desbloquear"); actUpd(b.dataset.blk, { blocked: !cur }); });
+  L.querySelectorAll("[data-merge]").forEach(b => b.onclick = async () => {
+    const from = b.dataset.merge;
+    const to = (prompt("Unir " + from + " a que código?\nOs aparelhos de " + from + " passam a usar esse código (e as linhas dele).") || "").trim().toUpperCase();
+    if (!to || to === from) return;
+    const { data: t } = await db.from("activations").select("code").eq("code", to).maybeSingle();
+    if (!t) { alert("O código " + to + " não existe."); return; }
+    if (!confirm("Os aparelhos de " + from + " passam para " + to + ", e " + from + " é apagado. Continuar?")) return;
+    await db.from("activation_devices").update({ code: to }).eq("code", from);
+    await db.from("activation_lines").delete().eq("code", from);
+    const { error } = await db.from("activations").delete().eq("code", from);
+    if (error) alert("Erro: " + error.message);
+    loadActivations();
+  });
   L.querySelectorAll("[data-delc]").forEach(b => b.onclick = async () => { if (!confirm("Apagar o código " + b.dataset.delc + "? Os aparelhos deixam de entrar.")) return; await db.from("activations").delete().eq("code", b.dataset.delc); loadActivations(); });
   L.querySelectorAll("[data-dell]").forEach(b => b.onclick = async () => { await db.from("activation_lines").delete().eq("id", b.dataset.dell); loadActivations(); });
   L.querySelectorAll("[data-addl]").forEach(b => b.onclick = async () => {
